@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>QUIZ MASTER ROOMS</title>
+<style>
+:root{--bg:#070b1f;--card:#101733;--b:#6d5dfc;--e:#2fa8ff;--t:#e8ecff;--m:#8a93bd}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;color:var(--t);font:16px/1.4 system-ui,sans-serif;background:radial-gradient(900px 500px at 15% -10%,#2b2a7a66,transparent),radial-gradient(700px 400px at 100% 10%,#0e4a8a55,transparent),var(--bg)}
+main{max-width:520px;margin:auto;padding:20px;animation:in .3s}
+@keyframes in{from{opacity:0;transform:translateY(8px)}}
+h1{font-size:30px;margin:8px 0}h2{margin:4px 0 10px}
+.logo{background:linear-gradient(90deg,var(--e),var(--b));-webkit-background-clip:text;color:transparent;font-weight:800}
+.card{background:var(--card);border:1px solid #ffffff14;border-radius:16px;padding:16px;margin:12px 0}
+button,input,select{font:inherit;border-radius:12px;border:1px solid #ffffff22;padding:12px;width:100%;margin:6px 0;background:#0b1129;color:var(--t)}
+button{background:linear-gradient(90deg,var(--e),var(--b));border:0;font-weight:700;cursor:pointer}
+button.alt{background:#1a2250}button:disabled{opacity:.5}
+input[type=checkbox]{width:auto;margin:0 8px 0 0}label{display:block;margin:8px 0}
+.opt{text-align:left;font-size:17px}.ok{outline:3px solid #25d07f}.ko{outline:3px solid #ff5470}
+.row{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:9px 0;border-bottom:1px solid #ffffff10}
+.code{font-size:42px;letter-spacing:8px;font-weight:800;text-align:center}
+.bar{height:8px;background:#ffffff15;border-radius:9px;overflow:hidden}
+.bar i{display:block;height:100%;background:linear-gradient(90deg,var(--e),var(--b));transition:width .25s linear}
+.m{color:var(--m);font-size:14px}.err{color:#ff7a8d}
+img.q{max-width:100%;border-radius:12px;margin:8px 0}
+</style></head><body><main id="app"></main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+<script>
+const sb=supabase.createClient('https://tcbzdixbmuhkhjzovhoy.supabase.co','sb_publishable_btqs0ZBdP_gqYRGXToNrUQ_1IWlXjqE');
+const $=s=>document.querySelector(s),app=$('#app');
+const e=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const AV=['🦊','🐼','🐯','🦄','🐙','🦉','🐲','🚀'];
+let S={view:'home',room:null,me:null,players:[],q:null,fb:null,ans:null,err:'',uid:null,quizzes:[],results:[]};
+let ch=null,tm=null,qi=-2,closing=false,nxt=-2;
+const rpc=async(f,a)=>{const{data,error}=await sb.rpc(f,a);if(error)throw error;return data};
+const fail=x=>{S.err=x.message||String(x);render()};
+
+(async()=>{
+  let{data:{session}}=await sb.auth.getSession();
+  if(!session){const r=await sb.auth.signInAnonymously();
+    if(r.error){S.err='Active « Anonymous sign-ins » dans Supabase : '+r.error.message;return render()}
+    session=r.data.session}
+  S.uid=session.user.id;
+  const{data}=await sb.from('room_players').select('room_id,game_rooms(status)').eq('user_id',S.uid).order('joined_at',{ascending:false}).limit(1);
+  const p=data?.[0];
+  if(p&&['waiting','playing','question_finished'].includes(p.game_rooms?.status))return enter(p.room_id);
+  if(new URLSearchParams(location.search).get('code'))return go('join');
+  render();
+})();
+
+async function go(v){S.view=v;S.err='';
+  if(v==='create'){const{data}=await sb.from('quizzes').select('id,title').eq('is_public',true);S.quizzes=data||[]}
+  render();
+  if(v==='join'){const c=new URLSearchParams(location.search).get('code');if(c){$('#cd').value=c;prev()}}}
+
+async function enter(id){
+  qi=-2;nxt=-2;S.err='';
+  const[{data:room},{data:players}]=await Promise.all([sb.from('game_rooms').select('*').eq('id',id).single(),sb.from('room_players').select('*').eq('room_id',id)]);
+  S.room=room;S.players=players;S.me=players.find(p=>p.user_id===S.uid);
+  if(ch)sb.removeChannel(ch);
+  ch=sb.channel('room-'+id)
+   .on('postgres_changes',{event:'*',schema:'public',table:'game_rooms',filter:'id=eq.'+id},p=>{S.room=p.new;sync()})
+   .on('postgres_changes',{event:'*',schema:'public',table:'room_players',filter:'room_id=eq.'+id},async()=>{
+      const{data}=await sb.from('room_players').select('*').eq('room_id',id);S.players=data;S.me=data.find(p=>p.user_id===S.uid);render()})
+   .subscribe();
+  sync();
+}
+
+async function sync(){
+  const r=S.room;clearInterval(tm);
+  try{
+  if(r.status==='cancelled'){S.view='home';S.err='Salle annulée par l’hôte';return render()}
+  if(r.status==='waiting'){S.view='lobby';return render()}
+  if(r.status==='finished'){
+    const{data}=await sb.from('room_results').select('*,room_players(nickname,avatar)').eq('room_id',r.id).order('final_rank');
+    S.results=data||[];S.view='end';return render()}
+  const k=r.current_question_index;
+  if(k!==qi){qi=k;S.q=await rpc('get_current_question',{p_room:r.id});S.ans=null;S.fb=null;closing=false}
+  if(r.status==='question_finished'&&!S.fb)S.fb=await rpc('get_correct',{p_room:r.id});
+  S.view='game';render();
+  if(r.status==='playing')tm=setInterval(tick,200);
+  if(r.status==='question_finished'&&S.me?.is_host&&nxt!==k){nxt=k;
+    setTimeout(()=>rpc('next_question',{p_room:r.id}).catch(fail),5000)}
+  }catch(x){fail(x)}
+}
+
+function tick(){
+  const r=S.room,q=S.q;if(!q)return;
+  const el=(Date.now()-new Date(r.current_question_started_at))/1000,left=Math.max(0,q.time_limit-Math.max(el,0));
+  const t=$('#t'),b=$('#b');
+  if(t)t.textContent=el<0?'Prêt… '+Math.ceil(-el):Math.ceil(left);
+  if(b)b.style.width=(el<0?100:left/q.time_limit*100)+'%';
+  document.querySelectorAll('.opt').forEach(o=>o.disabled=el<0||S.ans!==null||left<=0);
+  if(left<=0&&S.me?.is_host&&!closing){closing=true;
+    (async function c(){try{await rpc('close_question',{p_room:r.id})}catch(x){setTimeout(c,700)}})()}
+}
+
+async function pick(a){S.ans=a;render();
+  try{await rpc('submit_answer',{p_room:S.room.id,p_answer:a})}catch(x){S.ans=null;fail(x)}}
+async function create(){try{
+  const v=id=>$('#'+id);
+  const d=await rpc('create_room',{p_name:v('rn').value,p_quiz:v('qz').value,p_nick:v('nk').value,p_max:+v('mx').value,
+    p_settings:{question_count:+v('qc').value,shuffle_questions:v('sh').checked,allow_late_join:v('lj').checked,show_leaderboard:v('lb').checked,is_private:v('pv').checked}});
+  await enter(d.room_id)}catch(x){fail(x)}}
+async function prev(){const c=$('#cd').value.trim();const p=$('#pv');if(c.length<4){p.textContent='';return}
+  try{const d=await rpc('preview_room',{p_code:c});p.textContent=d?`${d.name} · ${d.quiz||''} · ${d.players}/${d.max} joueurs`:'Salle introuvable'}catch(x){p.textContent=''}}
+async function join(){try{
+  const d=await rpc('join_room',{p_code:$('#cd').value,p_nick:$('#nk').value,p_avatar:AV[Math.floor(Math.random()*AV.length)]});
+  await enter(d.room_id)}catch(x){fail(x)}}
+async function leave(){try{await rpc('leave_room',{p_room:S.room.id})}catch(x){}
+  if(ch)sb.removeChannel(ch);S.room=null;go('home')}
+const act=(f,a)=>()=>rpc(f,a).catch(fail);
+
+function board(){const lb=S.room.settings?.show_leaderboard!==false;if(!lb)return'';
+  return`<div class="card"><h2>Classement</h2>`+[...S.players].sort((a,b)=>b.score-a.score).map((p,i)=>
+   `<div class="row"><span>${i+1}. ${e(p.avatar)} ${e(p.nickname)}${p.user_id===S.uid?' (toi)':''}</span><b>${p.score}</b></div>`).join('')+`</div>`}
+
+function render(){
+  const er=S.err?`<p class="err">${e(S.err)}</p>`:'';let h='';
+  const V=S.view,r=S.room,q=S.q;
+  if(V==='home')h=`<h1 class="logo">QUIZ MASTER ROOMS</h1><p class="m">Quiz multijoueur en temps réel.</p>${er}
+   <button onclick="go('create')">➕ Créer une salle</button><button class="alt" onclick="go('join')">🔑 Rejoindre avec un code</button>
+   <div class="card"><b>Comment ça marche</b><p class="m">1. L’hôte crée une salle et partage le code. 2. Les joueurs rejoignent. 3. Tout le monde répond en même temps : plus tu es rapide, plus tu gagnes de points.</p></div>`;
+  if(V==='create')h=`<h2>Créer une salle</h2>${er}<div class="card">
+   <input id="nk" placeholder="Ton pseudo" maxlength="24"><input id="rn" placeholder="Nom de la salle" maxlength="100">
+   <select id="qz">${S.quizzes.map(z=>`<option value="${z.id}">${e(z.title)}</option>`).join('')}</select>
+   <input id="qc" type="number" value="10" min="1" max="50" placeholder="Nombre de questions"><input id="mx" type="number" value="30" min="1" max="500" placeholder="Joueurs max">
+   <label><input id="sh" type="checkbox">Ordre des questions aléatoire</label><label><input id="lj" type="checkbox">Autoriser l’arrivée tardive</label>
+   <label><input id="lb" type="checkbox" checked>Classement visible pendant le jeu</label><label><input id="pv" type="checkbox">Salle privée</label>
+   <button onclick="create()">Créer</button><button class="alt" onclick="go('home')">Retour</button></div>`;
+  if(V==='join')h=`<h2>Rejoindre</h2>${er}<div class="card"><input id="cd" placeholder="CODE" maxlength="8" style="text-transform:uppercase;letter-spacing:4px;text-align:center" oninput="prev()">
+   <p class="m" id="pv"></p><input id="nk" placeholder="Ton pseudo" maxlength="24"><button onclick="join()">Rejoindre</button><button class="alt" onclick="go('home')">Retour</button></div>`;
+  if(V==='lobby'){const host=S.me?.is_host;
+   h=`<h2>${e(r.room_name)}</h2>${er}<div class="card"><div class="m" style="text-align:center">Code de la salle</div><div class="code">${r.room_code}</div>
+   <button class="alt" onclick="navigator.clipboard.writeText('${r.room_code}');this.textContent='Copié ✓'">📋 Copier le code</button>
+   <button class="alt" onclick="navigator.share?navigator.share({title:'QUIZ MASTER ROOMS',url:location.origin+location.pathname+'?code=${r.room_code}'}):navigator.clipboard.writeText(location.origin+location.pathname+'?code=${r.room_code}')">🔗 Inviter</button></div>
+   <div class="card"><b>${S.players.length}/${r.max_players} joueurs</b>${S.players.map(p=>`<div class="row"><span>${e(p.avatar)} ${e(p.nickname)} ${p.is_host?'👑':''}</span><span>${p.is_ready?'✅ prêt':'⏳'}</span></div>`).join('')}</div>
+   ${host?`<button onclick="rpc('start_game',{p_room:'${r.id}'}).catch(fail)">▶ Lancer le quiz</button>`:`<button onclick="rpc('set_ready',{p_room:'${r.id}',p_ready:${!S.me?.is_ready}})">${S.me?.is_ready?'Pas prêt':'Je suis prêt'}</button>`}
+   <button class="alt" onclick="leave()">Quitter</button>`}
+  if(V==='game'&&q){const fin=r.status==='question_finished';
+   h=`<div class="row"><span class="m">Question ${q.order+1}/${q.total}</span><b>🏆 ${S.me?.score??0}</b><b id="t" style="font-size:22px"></b></div>
+   <div class="bar"><i id="b" style="width:100%"></i></div>${er}<div class="card"><h2>${e(q.text)}</h2>${q.image?`<img class="q" src="${e(q.image)}" alt="">`:''}</div>
+   ${q.options.map((o,i)=>`<button class="opt ${fin?(o===S.fb?.correct?'ok':(o===S.ans?'ko':'alt')):(S.ans===o?'':'alt')}" ${fin||S.ans!==null?'disabled':''} onclick="pick(S.q.options[${i}])">${e(o)}</button>`).join('')}
+   ${S.ans!==null&&!fin?'<p class="m">Réponse envoyée ✓ — en attente des autres…</p>':''}
+   ${fin?`<div class="card">${S.ans===S.fb?.correct?'✅ Bonne réponse !':'❌ La bonne réponse : <b>'+e(S.fb?.correct)+'</b>'}${S.fb?.explanation?`<p class="m">${e(S.fb.explanation)}</p>`:''}</div>${board()}<p class="m">Question suivante dans quelques secondes…</p>`:''}`}
+  if(V==='end'){const w=S.results[0];
+   h=`<h1 class="logo">Résultats</h1>${w?`<div class="card" style="text-align:center"><div style="font-size:48px">🏆</div><h2>${e(w.room_players.avatar)} ${e(w.room_players.nickname)}</h2><div class="m">${w.final_score} points</div></div>`:''}
+   <div class="card">${S.results.map(x=>`<div class="row"><span>${x.final_rank}. ${e(x.room_players.avatar)} ${e(x.room_players.nickname)}</span><span class="m">${x.correct_answers}/${x.total_answers} · ${x.accuracy}%</span><b>${x.final_score}</b></div>`).join('')}</div>
+   <button onclick="go('create')">🔁 Rejouer (nouvelle salle)</button><button class="alt" onclick="go('home')">Accueil</button>`}
+  app.innerHTML=h;
+}
+</script></body></html>
